@@ -4,7 +4,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime
 
-DB_PATH = Path.home() / ".anthropic_usage.db"
+DB_PATH = Path(__file__).parent / "usage.db"
 
 # Standard (non-batch) pricing per million tokens (USD)
 PRICING = {
@@ -38,9 +38,12 @@ def _db():
     finally:
         conn.close()
 
-def create(**kwargs):
-    """Drop-in replacement for client.messages.create() with usage logging."""
-    client = anthropic.Anthropic()
+def create(api_key=None, **kwargs):
+    """Drop-in replacement for client.messages.create() with usage logging.
+
+    api_key: optional override; falls back to ANTHROPIC_API_KEY env var.
+    """
+    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
     response = client.messages.create(**kwargs)
     with _db() as conn:
         conn.execute(
