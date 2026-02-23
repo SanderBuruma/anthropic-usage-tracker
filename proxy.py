@@ -3,7 +3,7 @@ import uvicorn
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse, Response
-from datetime import datetime
+from datetime import datetime, timezone
 from tracker import _db
 
 UPSTREAM = "https://api.anthropic.com"
@@ -19,7 +19,7 @@ def _log(model, input_tokens, output_tokens):
     with _db() as conn:
         conn.execute(
             "INSERT INTO usage (ts, model, input_tokens, output_tokens) VALUES (?, ?, ?, ?)",
-            (datetime.utcnow().isoformat(), model, input_tokens, output_tokens),
+            (datetime.now(timezone.utc).isoformat(), model, input_tokens, output_tokens),
         )
         conn.commit()
     print(f"  logged: {model}  in={input_tokens:,}  out={output_tokens:,}")
