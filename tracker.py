@@ -112,7 +112,7 @@ if __name__ == "__main__":
 
     args = sys.argv[1:]
     watch = False
-    interval = 5
+    interval = 1
 
     filtered = []
     i = 0
