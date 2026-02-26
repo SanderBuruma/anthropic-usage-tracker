@@ -65,6 +65,36 @@ def create(api_key=None, **kwargs):
         conn.commit()
     return response
 
+def _hourly_graph():
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT strftime('%Y-%m-%dT%H:%M', ts), SUM(input_tokens + output_tokens) "
+            "FROM usage WHERE ts >= datetime('now', '-60 minutes') GROUP BY 1"
+        ).fetchall()
+
+    now = datetime.now(timezone.utc)
+    buckets = [0] * 60
+    for minute_str, total in rows:
+        dt = datetime.strptime(minute_str, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        slot = 59 - int((now - dt).total_seconds() // 60)
+        if 0 <= slot < 60:
+            buckets[slot] = total or 0
+
+    max_val = max(buckets)
+    if not max_val:
+        print(f"\n  {_DIM}No token activity in the last hour.{_R}")
+        return
+
+    H = 6
+    bar_heights = [round(v / max_val * H) for v in buckets]
+
+    print(f"\n{_BOLD}{_WHITE}Tokens/min — last 60 min{_R}  {_DIM}peak: {max_val:,}{_R}")
+    for row in range(H, 0, -1):
+        line = "".join("█" if h >= row else " " for h in bar_heights)
+        print(f"  {_DIM}│{_R}{_CYAN}{line}{_R}")
+    print(f"  {_DIM}└{'─' * 60}  ← 60 min ago · now →{_R}")
+
+
 def summary(days=30):
     with _db() as conn:
         rows = conn.execute("""
@@ -73,6 +103,21 @@ def summary(days=30):
             WHERE ts >= datetime('now', ?)
             GROUP BY model
         """, (f"-{days} days",)).fetchall()
+
+        recent = {}
+        for label, window in (("24h", "-1 days"), ("3 days", "-3 days"), ("7 days", "-7 days")):
+            wrow = conn.execute(
+                "SELECT SUM(input_tokens), SUM(output_tokens), COUNT(*) "
+                "FROM usage WHERE ts >= datetime('now', ?)", (window,)
+            ).fetchone()
+            wi, wo, wc = (wrow[0] or 0, wrow[1] or 0, wrow[2] or 0) if wrow else (0, 0, 0)
+            wcost = sum(
+                _cost(r[0], r[1], r[2]) for r in conn.execute(
+                    "SELECT model, SUM(input_tokens), SUM(output_tokens) FROM usage "
+                    "WHERE ts >= datetime('now', ?) GROUP BY model", (window,)
+                ).fetchall()
+            )
+            recent[label] = (wc, wi, wo, wcost)
 
     if not rows:
         print(f"{_YELLOW}No usage recorded in the last {days} days.{_R}")
@@ -106,12 +151,28 @@ def summary(days=30):
     if any(row[0] not in PRICING for row in rows):
         print(f"\n  {_YELLOW}* Pricing unknown for this model — cost shown as $0.00{_R}")
 
+    print(f"\n{_BOLD}{_WHITE}Recent activity{_R}")
+    print(f"{_DIM}  {'Window':<10} {'Calls':>6} {'Input':>12} {'Output':>12} {'Cost':>10}{_R}")
+    print(f"{_DIM}  {'─' * 56}{_R}")
+    for label, (wc, wi, wo, wcost) in recent.items():
+        cost_color = _RED if wcost > 1.0 else _GREEN if wcost < 0.10 else _YELLOW
+        print(
+            f"  {_CYAN}{label:<10}{_R}"
+            f" {_WHITE}{wc:>6}{_R}"
+            f" {_BLUE}{wi:>12,}{_R}"
+            f" {_BLUE}{wo:>12,}{_R}"
+            f" {cost_color}${wcost:>9.4f}{_R}"
+        )
+
+    _hourly_graph()
+
+
 if __name__ == "__main__":
     import sys
     import time
 
     args = sys.argv[1:]
-    watch = False
+    watch = True
     interval = 1
 
     filtered = []
@@ -122,6 +183,8 @@ if __name__ == "__main__":
             if i + 1 < len(args) and args[i + 1].isdigit():
                 interval = int(args[i + 1])
                 i += 1
+        elif args[i] in ("-1", "--once"):
+            watch = False
         else:
             filtered.append(args[i])
         i += 1
